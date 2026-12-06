@@ -1,164 +1,134 @@
 # B+ Tree Database Implementation
 
-Ένα C implementation ενός B+ Tree για διαχείριση και ευρετηρίαση εγγραφών (records) σε αρχεία.
+A C implementation of a **B+ tree** for storing and indexing records in files, built on top of a block-level buffer library (BF) for disk I/O.
 
-## Δομή του Έργου
+## Components
 
-### Core Components
+### `bplus_file_funcs.c`: file-level operations
+- `bplus_create_file()`: create a new database file
+- `bplus_open_file()`: open an existing file
+- `bplus_close_file()`: close a file and save its metadata
+- `bplus_record_insert()`: insert a record into the tree
+- `bplus_record_find()`: look up a record by key
 
-#### 1. **bplus_file_funcs.c** - Κύριες Λειτουργίες Αρχείου
-Διαχειρίζεται τις κύριες πράξεις του B+ Tree:
-- `bplus_create_file()` - Δημιουργία νέου αρχείου βάσης δεδομένων
-- `bplus_open_file()` - Άνοιγμα υπάρχοντος αρχείου
-- `bplus_close_file()` - Κλείσιμο αρχείου με αποθήκευση μεταδεδομένων
-- `bplus_record_insert()` - Εισαγωγή εγγραφής στο δέντρο
-- `bplus_record_find()` - Αναζήτηση εγγραφής κατά κλειδί
+Key features: recursive tree traversal, automatic node splitting when a node fills up, metadata management (root, height, schema), and disk I/O through the BF (Buffer Frame) library.
 
-**Κύρια χαρακτηριστικά:**
-- Αναδρομική διαπέραση του δέντρου
-- Αυτόματη διάσπαση κόμβων όταν γεμίσουν
-- Διαχείριση μεταδεδομένων (root, height, schema)
-- Χρήση BF (Buffer Frame) library για disk I/O
+### `bplus_index_node.c`: internal (index) nodes
+- `indexnode_init()`, `indexnode_get_key()`, `indexnode_set_key()`
+- `indexnode_get_pointer()` / `indexnode_set_pointer()`: child pointers
+- `indexnode_add_key_pointer()`: add a key/pointer pair
+- `indexnode_find_child()`: choose the child to descend into for a key
+- `indexnode_split()`: split a full index node
 
-#### 2. **bplus_index_node.c** - Δείκτες Ευρετηρίου
-Διαχειρίζεται τους εσωτερικούς κόμβους του δέντρου:
-- `indexnode_init()` - Αρχικοποίηση κόμβου ευρετηρίου
-- `indexnode_get_key()` - Ανάκτηση κλειδιού
-- `indexnode_set_key()` - Ορισμός κλειδιού
-- `indexnode_get_pointer()` / `indexnode_set_pointer()` - Διαχείριση δεικτών παιδιών
-- `indexnode_add_key_pointer()` - Προσθήκη ζεύγους κλειδιού-δείκτη
-- `indexnode_find_child()` - Εύρεση κατάλληλου παιδιού για κλειδί
-- `indexnode_split()` - Διάσπαση κόμβου ευρετηρίου
-
-**Δομή δεδομένων:**
 ```c
 typedef struct {
-  int num_keys;                    // Αριθμός κλειδιών
-  int is_leaf;                     // Είναι κόμβος φύλλου;
-  int max_keys;                    // Μέγιστο όριο κλειδιών
-  char data[...];                  // Αποθήκευση κλειδιών και δεικτών
+  int num_keys;     // number of keys
+  int is_leaf;      // is this a leaf node?
+  int max_keys;     // maximum number of keys
+  char data[...];   // keys and pointers
 } BPlusIndexNode;
 ```
 
-#### 3. **bplus_datanode.c** - Κόμβοι Δεδομένων
-Διαχειρίζεται τους κόμβους φύλλων που αποθηκεύουν εγγραφές:
-- `datanode_init()` - Αρχικοποίηση κόμβου δεδομένων
-- `datanode_get_num_records()` - Πλήθος εγγραφών
-- `datanode_get_record()` - Ανάκτηση εγγραφής
-- `datanode_set_record()` - Ορισμός εγγραφής
-- `datanode_add_record()` - Προσθήκη εγγραφής
-- `datanode_split()` - Διάσπαση κόμβου δεδομένων
-- `datanode_get_next_leaf()` / `datanode_set_next_leaf()` - Διαχείριση σύνδεσμων φύλλων
+### `bplus_datanode.c`: leaf (data) nodes
+- `datanode_init()`, `datanode_get_num_records()`
+- `datanode_get_record()`, `datanode_set_record()`, `datanode_add_record()`
+- `datanode_split()`: split a full data node
+- `datanode_get_next_leaf()` / `datanode_set_next_leaf()`: leaf links
 
-**Δομή δεδομένων:**
 ```c
 typedef struct {
-  int num_records;                 // Αριθμός εγγραφών
-  int next_leaf;                   // Επόμενο φύλλο (-1 αν τελευταίο)
-  int prev_leaf;                   // Προηγούμενο φύλλο
-  char data[...];                  // Αποθήκευση εγγραφών
+  int num_records;  // number of records
+  int next_leaf;    // next leaf (-1 if last)
+  int prev_leaf;    // previous leaf
+  char data[...];   // records
 } BPlusDataNode;
 ```
 
-## Λειτουργία του B+ Tree
+## How it works
 
-### Δομή Αρχείου
-- **Block 0**: Μεταδεδομένα (root block ID, ύψος δέντρου, schema)
-- **Block 1+**: Κόμβοι ευρετηρίου και δεδομένων
+### File layout
+- **Block 0:** metadata (root block ID, tree height, schema)
+- **Block 1 onwards:** index and data nodes
 
-### Εισαγωγή Εγγραφής
-1. Αν το δέντρο είναι κενό, δημιουργία αρχικών κόμβων
-2. Διαπέραση από root έως κατάλληλο φύλλο
-3. Εισαγωγή εγγραφής με διατήρηση ταξινόμησης
-4. Αν γεμίσει κόμβος, διάσπαση και ανύψωση κλειδιού
+### Insertion
+1. If the tree is empty, create the initial nodes.
+2. Traverse from the root to the right leaf.
+3. Insert the record, keeping keys sorted.
+4. If a node is full, split it and push a key up to the parent.
 
-### Αναζήτηση Εγγραφής
-1. Έναρξη από root node
-2. Διαπέραση δέντρου χρησιμοποιώντας κλειδιά για πλοήγηση
-3. Αναζήτηση στο φύλλο
-4. Επιστροφή αποτελέσματος
+### Lookup
+1. Start at the root.
+2. Follow keys down the tree.
+3. Search inside the leaf.
+4. Return the result.
 
-## Κύριες Δομές Δεδομένων
+### Node capacity
+- **Data node:** `(BF_BLOCK_SIZE - 3*sizeof(int)) / sizeof(Record)` records
+- **Index node:** `(BF_BLOCK_SIZE - 2*sizeof(int) - sizeof(int)) / (2*sizeof(int))` keys
 
-### BPlusMeta (Μεταδεδομένα)
-```c
-typedef struct {
-  int root_block;        // Αναγνωριστικό μπλοκ root
-  int height;            // Ύψος δέντρου
-  int file_desc;         // Διακριτικό αρχείου
-  TableSchema schema;    // Σχήμα πίνακα
-} BPlusMeta;
-```
-
-### Record (Εγγραφή)
-```c
-typedef struct {
-  FieldValue values[MAX_ATTRIBUTES];  // Τιμές πεδίων
-} Record;
-```
-
-## Σχεδίαση Κόμβων
-
-### Χωρητικότητα
-- **Δεδομένων**: `(BF_BLOCK_SIZE - 3*sizeof(int)) / sizeof(Record)` εγγραφές
-- **Ευρετηρίου**: `(BF_BLOCK_SIZE - 2*sizeof(int) - sizeof(int)) / (2*sizeof(int))` κλειδιά
-
-### Λειτουργίες Διάσπασης
-- Όταν κόμβος φύλλου γεμίσει: Διαίρεση εγγραφών, ανύψωση μεσαίου κλειδιού
-- Όταν κόμβος ευρετηρίου γεμίσει: Διαίρεση κλειδιών, ανύψωση μεσαίου κλειδιού στον γονέα
-- Αν root διασπαθεί: Δημιουργία νέας root, αύξηση ύψους
-
-## Ροή Επεξεργασίας
+### Splitting
+- **Full leaf:** divide the records and push the middle key up.
+- **Full index node:** divide the keys and push the middle key to the parent.
+- **Root split:** create a new root and increase the tree height.
 
 ```
 insert_record
-├── Αν δέντρο κενό: δημιουργία αρχικής δομής
+├── if tree is empty: create initial structure
 ├── insert_recursive
-│   ├── Εάν φύλλο: insert_into_leaf
-│   │   ├── Εύρεση ταξινομημένης θέσης
-│   │   ├── Εάν γεμάτο: split + recursive insert
-│   │   └── Διαφορετικά: απλή εισαγωγή
-│   └── Εάν ευρετήριο: πλοήγηση σε παιδί
-└── Εάν root διασπάθηκε: δημιουργία νέας root
+│   ├── leaf: insert_into_leaf
+│   │   ├── find the sorted position
+│   │   ├── if full: split + recursive insert
+│   │   └── otherwise: plain insert
+│   └── index node: descend into the right child
+└── if the root was split: create a new root
 ```
 
-## Χρήση
+## Key structures
 
-### Δημιουργία Βάσης
 ```c
+typedef struct {
+  int root_block;       // root block ID
+  int height;           // tree height
+  int file_desc;        // file descriptor
+  TableSchema schema;   // table schema
+} BPlusMeta;
+
+typedef struct {
+  FieldValue values[MAX_ATTRIBUTES];  // field values
+} Record;
+```
+
+## Usage
+
+```c
+// Create a database
 TableSchema schema = {...};
 bplus_create_file(&schema, "database.db");
-```
 
-### Άνοιγμα/Κλείσιμο
-```c
+// Open / close
 int file_desc;
 BPlusMeta *metadata;
 bplus_open_file("database.db", &file_desc, &metadata);
-// ... λειτουργίες ...
+// ... operations ...
 bplus_close_file(file_desc, metadata);
-```
 
-### Εισαγωγή Εγγραφής
-```c
+// Insert
 Record record = {...};
 bplus_record_insert(file_desc, metadata, &record);
-```
 
-### Αναζήτηση
-```c
+// Find
 Record *result = NULL;
 bplus_record_find(file_desc, metadata, key, &result);
 ```
 
-## Βιβλιοθήκες Εξάρτησης
+## Dependencies
 
-- **BF (Buffer Frame)**: Διαχείριση disk blocks με LRU caching
-- **Standard C Library**: stdio, stdlib, string
+- **BF (Buffer Frame) library:** disk block management with LRU caching
+- **Standard C library:** `stdio`, `stdlib`, `string`
 
-## Σημειώσεις Υλοποίησης
+## Implementation notes
 
-- Όλοι οι κόμβοι αποθηκεύονται σε blocks του αρχείου
-- Τα μεταδεδομένα ενημερώνονται στο block 0 μετά από διασπάσεις
-- Χρησιμοποιείται σχήμα-ευέλικτη αποθήκευση εγγραφών
-- Διατηρούνται σύνδεσμοι φύλλων για sequential access
+- All nodes are stored in blocks of the file.
+- Metadata in block 0 is updated after splits.
+- Records are stored in a schema-flexible layout.
+- Leaves are linked to support sequential access.
